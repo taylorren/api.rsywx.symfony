@@ -629,7 +629,9 @@ the content is stripped of tags, decoded, whitespace-collapsed and truncated to
 | `/readings/*` | 24h | `?refresh=true` to force |
 | `/misc/weather/*` | 10-30 min | external API |
 | `/misc/wotd`, `/misc/qotd` | short | random content |
-| `/books/last_visited`, `/forgotten`, `/popular` | may be cached | varies |
+| `/books/last_visited` | 15s | short on purpose: a new visit should show on the next page load |
+| `/books/forgotten`, `/books/popular`, `/books/unpopular` | 1h | `?refresh=true` to force |
+| `/books/visit_history` | 2 min | daily series; indexed range query |
 | `/books/today[/{month}/{date}]` | 24h | `?refresh=true` to force |
 | `/blogs/today[/{month}/{day}]` | 24h | `?refresh=true` to force |
 | `/blogs/latest[/{count}]` | 1h | `?refresh=true` to force |

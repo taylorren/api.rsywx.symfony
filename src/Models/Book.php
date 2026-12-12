@@ -324,9 +324,10 @@ class Book
                 return $book->toArray();
             }, $books);
 
-            // Cache the result with data-driven TTL based on actual visit patterns
-            // Analysis shows 80% of visits have <5min gaps, so 2min cache captures most activity
-            $lastVisitedCacheTtl = 120; // 2 minutes - optimal for active reading sessions
+            // The list query is a 50-row backward index scan (~50 ms), so this
+            // cache only absorbs bursts. Keep it very short: a visit that just
+            // happened should appear in 最近阅览 on the next page load.
+            $lastVisitedCacheTtl = 15; // seconds
             $this->cache->set($cacheKey, $booksData, $lastVisitedCacheTtl);
         }
 
@@ -467,8 +468,10 @@ class Book
     {
         $cacheKey = "visit_history_{$days}";
 
-        // Visit history can be cached for a few hours since it's for trend analysis
-        $visitHistoryCacheTtl = 3600; // 1 hour
+        // Range-indexed aggregation (~0.1 s after the range rewrite), so a
+        // short TTL is enough: today's and the last-7-day figures should reflect
+        // a visit within a minute or two instead of lagging an hour.
+        $visitHistoryCacheTtl = 120; // 2 minutes
 
         // Get cached data
         $historyData = null;
@@ -497,20 +500,27 @@ class Book
     {
         $endDate = date('Y-m-d');
         $startDate = date('Y-m-d', strtotime("-{$days} days"));
+        // Exclusive upper bound so the whole of $endDate is included.
+        $endExclusive = date('Y-m-d', strtotime($endDate . ' +1 day'));
 
+        // Compare the bare column against range bounds: wrapping it in DATE()
+        // makes the predicate non-sargable, so MySQL cannot seek and falls back
+        // to a full scan of idx_book_visit_visitwhen (~3M entries, growing with
+        // the archive rather than with $days). DATE() survives only in the
+        // projection, which runs on the already-filtered rows.
         $query = "
             SELECT 
                 DATE(visitwhen) as visit_date,
                 COUNT(*) as visit_count
             FROM book_visit
-            WHERE DATE(visitwhen) >= ?
-              AND DATE(visitwhen) <= ?
-            GROUP BY DATE(visitwhen)
+            WHERE visitwhen >= ?
+              AND visitwhen < ?
+            GROUP BY visit_date
             ORDER BY visit_date ASC
         ";
 
         $stmt = $this->db->prepare($query);
-        $stmt->execute([$startDate, $endDate]);
+        $stmt->execute([$startDate . ' 00:00:00', $endExclusive . ' 00:00:00']);
         $results = $stmt->fetchAll();
 
         // Create a complete date range with zero counts for missing days
