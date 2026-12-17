@@ -8,7 +8,9 @@
  * Usage: php -S localhost:8000 -t public public/router.php
  */
 
-$path = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH) ?: '/';
+$requestUri = $_SERVER['REQUEST_URI'] ?? '/';
+$requestUri = is_string($requestUri) ? $requestUri : '/';
+$path = parse_url($requestUri, PHP_URL_PATH) ?: '/';
 $file = __DIR__ . $path;
 
 if ($path !== '/' && is_file($file)) {

@@ -6,6 +6,7 @@ use Psr\Http\Message\ResponseInterface as Response;
 use Psr\Http\Message\ServerRequestInterface as Request;
 use OpenApi\Attributes as OA;
 use App\Models\Reading;
+use App\Support\Json;
 
 class ReadingController
 {
@@ -64,10 +65,13 @@ class ReadingController
             'cached' => $result['from_cache']
         ];
         
-        $response->getBody()->write(json_encode($data));
+        $response->getBody()->write(Json::encode($data));
         return $response->withHeader('Content-Type', 'application/json');
     }
 
+    /**
+     * @param array<string, string> $args Route placeholders from Slim.
+     */
     #[OA\Get(
         path: "/readings/latest/{count}",
         summary: "Get Latest Readings",
@@ -132,10 +136,13 @@ class ReadingController
             'cached' => $result['from_cache']
         ];
         
-        $response->getBody()->write(json_encode($data));
+        $response->getBody()->write(Json::encode($data));
         return $response->withHeader('Content-Type', 'application/json');
     }
 
+    /**
+     * @param array<string, string> $args Route placeholders from Slim.
+     */
     #[OA\Get(
         path: "/readings/reviews/{page?}",
         summary: "Get Reviews with Pagination",
@@ -211,7 +218,7 @@ class ReadingController
             'cached' => $result['from_cache']
         ];
         
-        $response->getBody()->write(json_encode($data));
+        $response->getBody()->write(Json::encode($data));
         return $response->withHeader('Content-Type', 'application/json');
     }
 }

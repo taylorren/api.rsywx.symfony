@@ -5,6 +5,7 @@
  * PHPUnit bootstrap so the two can never drift apart.
  */
 
+use App\Config\Config;
 use App\Controllers\BlogController;
 use App\Controllers\BookController;
 use App\Controllers\MiscController;
@@ -22,7 +23,7 @@ return function (Slim\App $app): void {
     // Health check (no auth) — one handler for the bare and versioned paths.
     $app->get('/health', SystemController::class . ':health');
 
-    $app->group('/api/' . ($_ENV['API_VERSION'] ?? 'v1'), function ($group) {
+    $app->group('/api/' . (Config::get('API_VERSION', 'v1') ?? 'v1'), function ($group) {
         // Health check alias under the versioned API (also available at /health)
         $group->get('/health', SystemController::class . ':health');
 

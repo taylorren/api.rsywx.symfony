@@ -6,6 +6,8 @@ use App\Cache\ApcuCache;
 use Psr\Http\Message\ResponseInterface as Response;
 use Psr\Http\Message\ServerRequestInterface as Request;
 use OpenApi\Attributes as OA;
+use App\Support\ApiSpec;
+use App\Support\Json;
 
 class SystemController
 {
@@ -30,7 +32,7 @@ class SystemController
     )]
     public function health(Request $request, Response $response): Response
     {
-        $response->getBody()->write(json_encode([
+        $response->getBody()->write(Json::encode([
             'success' => true,
             'message' => 'API is running',
             'timestamp' => date('Y-m-d H:i:s')
@@ -108,7 +110,7 @@ class SystemController
         $cache = new ApcuCache();
         $cleared = $key !== null ? $cache->delete($key) : $cache->clear();
 
-        $response->getBody()->write(json_encode([
+        $response->getBody()->write(Json::encode([
             'success' => true,
             'data' => [
                 'cleared' => $cleared,
@@ -134,7 +136,7 @@ class SystemController
             }
         }
 
-        $openapi = \OpenApi\Generator::scan([dirname(__DIR__) . '/Controllers']);
+        $openapi = ApiSpec::scan([dirname(__DIR__) . '/Controllers']);
         $spec = $format === 'yaml' ? $openapi->toYaml() : $openapi->toJson();
 
         $cache->set($cacheKey, $spec, 3600);

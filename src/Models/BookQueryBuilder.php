@@ -3,15 +3,29 @@
 namespace App\Models;
 
 use App\Database\Connection;
+use App\Database\Statement;
+use App\Support\Row;
 use PDO;
 
 class BookQueryBuilder
 {
     private PDO $db;
     private string $baseQuery;
+
+    /** @var list<string> */
     private array $joins = [];
+
+    /** @var list<string> */
     private array $fields = [];
+
+    /**
+     * Each entry is one WHERE fragment plus the values to bind for it.
+     *
+     * @var list<array{condition: string, value?: mixed, values?: list<mixed>}>
+     */
     private array $conditions = [];
+
+    /** @var list<string> */
     private array $orderBy = [];
     private ?int $limit = null;
     private ?int $offset = null;
@@ -30,31 +44,26 @@ class BookQueryBuilder
         $this->addField('b.location', 'location');
     }
     
+    /**
+     * @param list<string> $fieldGroups
+     */
     public function includeFields(array $fieldGroups): self
     {
+        $builder = $this;
         foreach ($fieldGroups as $group) {
-            switch ($group) {
-                case 'purchase':
-                    $this->includePurchaseFields();
-                    break;
-                case 'visit_stats':
-                    $this->includeVisitStats();
-                    break;
-                case 'computed':
-                    $this->includeComputedFields();
-                    break;
-                case 'publication':
-                    $this->includePublicationFields();
-                    break;
-                case 'rich':
-                    $this->includeRichFields();
-                    break;
-            }
+            $builder = match ($group) {
+                'purchase' => $builder->includePurchaseFields(),
+                'visit_stats' => $builder->includeVisitStats(),
+                'computed' => $builder->includeComputedFields(),
+                'publication' => $builder->includePublicationFields(),
+                'rich' => $builder->includeRichFields(),
+                default => $builder,
+            };
         }
-        return $this;
+        return $builder;
     }
     
-    private function includePurchaseFields()
+    private function includePurchaseFields(): self
     {
         $this->addField('b.purchdate', 'purchdate');
         $this->addField('b.price', 'price');
@@ -67,16 +76,7 @@ class BookQueryBuilder
         return $this;
     }
     
-    private function includeVisitFields()
-    {
-        // NOTE: the former "visits" field group referenced recent_visits.*
-        // columns without guaranteeing the join (only lastVisited() adds it) and
-        // was never used. lastVisited() adds its own join and fields, so this
-        // method is now intentionally a no-op.
-        return $this;
-    }
-    
-    private function includeVisitStats()
+    private function includeVisitStats(): self
     {
         // total_visits and last_visit are denormalized onto book_book
         // (b.total_visits / b.last_visit, both bumped by the book_visit INSERT
@@ -88,7 +88,7 @@ class BookQueryBuilder
         return $this;
     }
     
-    private function includeComputedFields()
+    private function includeComputedFields(): self
     {
         // Ensure visit_stats is included for computed fields
         $this->includeVisitStats();
@@ -99,7 +99,7 @@ class BookQueryBuilder
         return $this;
     }
     
-    private function includePublicationFields()
+    private function includePublicationFields(): self
     {
         $this->addField('p.name', 'place_name');
         $this->addField('pub.name', 'publisher_name');
@@ -110,7 +110,7 @@ class BookQueryBuilder
         return $this;
     }
     
-    private function includeRichFields()
+    private function includeRichFields(): self
     {
         // For detailed book view - tags and reviews would be loaded separately
         // to avoid complex JOINs that could cause performance issues
@@ -260,6 +260,9 @@ class BookQueryBuilder
         return $this;
     }
     
+    /**
+     * @return list<BookResponse>
+     */
     public function execute(): array
     {
         // Always exclude invalid locations
@@ -297,15 +300,13 @@ class BookQueryBuilder
                 foreach ($condition['values'] as $value) {
                     $stmt->bindValue($paramIndex++, $value);
                 }
-            } elseif ($condition['value'] !== null) {
+            } elseif (isset($condition['value'])) {
                 $stmt->bindValue($paramIndex++, $condition['value']);
             }
         }
         
         $stmt->execute();
-        $results = $stmt->fetchAll();
-        
-
+        $results = Statement::fetchAll($stmt);
         
         // Convert to BookResponse objects
         $books = [];
@@ -388,10 +389,8 @@ class BookQueryBuilder
         // Always exclude invalid locations for count
         $countConditions[] = ['condition' => "b.location NOT IN ('na', '--')", 'value' => null];
         
-        if (!empty($countConditions)) {
-            $whereConditions = array_map(function($c) { return $c['condition']; }, $countConditions);
-            $query .= "WHERE " . implode(' AND ', $whereConditions) . " ";
-        }
+        $whereConditions = array_map(function($c) { return $c['condition']; }, $countConditions);
+        $query .= "WHERE " . implode(' AND ', $whereConditions) . " ";
         
         $stmt = $this->db->prepare($query);
         
@@ -401,13 +400,13 @@ class BookQueryBuilder
                 foreach ($condition['values'] as $value) {
                     $stmt->bindValue($paramIndex++, $value);
                 }
-            } elseif ($condition['value'] !== null) {
+            } elseif (isset($condition['value'])) {
                 $stmt->bindValue($paramIndex++, $condition['value']);
             }
         }
         
         $stmt->execute();
-        $result = $stmt->fetch();
-        return (int)$result['total'];
+
+        return Row::int(Statement::fetchRow($stmt), 'total');
     }
 }

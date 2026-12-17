@@ -7,6 +7,9 @@ use App\Config\Config;
 use App\Exceptions\ApiException;
 use App\Exceptions\UpstreamException;
 use App\Exceptions\ValidationException;
+use App\Support\Json;
+use App\Support\Cached;
+use App\Support\Row;
 
 class Weather
 {
@@ -17,7 +20,7 @@ class Weather
     public function __construct()
     {
         $this->cache = new ApcuCache();
-        $this->apiKey = $_ENV['QWEATHER_API_KEY'] ?? null;
+        $this->apiKey = Config::get('QWEATHER_API_KEY');
         $this->baseUrl = rtrim(Config::get('QWEATHER_BASE_URL', 'https://ne5rk4nwr6.re.qweatherapi.com/v7') ?? '', '/');
 
         if (!$this->apiKey) {
@@ -25,6 +28,9 @@ class Weather
         }
     }
 
+    /**
+     * @return array{data: array<string, mixed>, from_cache: bool}
+     */
     public function getCurrentWeather(string $location = '101190401', bool $forceRefresh = false): array
     {
         $cacheKey = "weather_current_{$location}";
@@ -33,17 +39,15 @@ class Weather
         $weatherCacheTtl = 600; // 10 minutes
 
         // Get cached data
-        $weatherData = null;
-        if (!$forceRefresh) {
-            $weatherData = $this->cache->get($cacheKey);
-        }
-
-        $fromCache = ($weatherData !== null);
+        $cached = $forceRefresh ? null : $this->cache->get($cacheKey);
+        $fromCache = ($cached !== null);
 
         // If not cached, fetch from QWeather API
-        if ($weatherData === null) {
-            $weatherData = $this->fetchCurrentWeatherFromApi($location);
+        $weatherData = $cached === null
+            ? $this->fetchCurrentWeatherFromApi($location)
+            : Cached::record($cached) ?? [];
 
+        if ($cached === null) {
             // Cache the result
             $this->cache->set($cacheKey, $weatherData, $weatherCacheTtl);
         }
@@ -54,6 +58,9 @@ class Weather
         ];
     }
 
+    /**
+     * @return array{data: array<string, mixed>, from_cache: bool}
+     */
     public function getWeatherForecast(string $location = '101190401', int $days = 3, bool $forceRefresh = false): array
     {
         $cacheKey = "weather_forecast_{$location}_{$days}d";
@@ -62,17 +69,15 @@ class Weather
         $forecastCacheTtl = 1800; // 30 minutes
 
         // Get cached data
-        $forecastData = null;
-        if (!$forceRefresh) {
-            $forecastData = $this->cache->get($cacheKey);
-        }
-
-        $fromCache = ($forecastData !== null);
+        $cached = $forceRefresh ? null : $this->cache->get($cacheKey);
+        $fromCache = ($cached !== null);
 
         // If not cached, fetch from QWeather API
-        if ($forecastData === null) {
-            $forecastData = $this->fetchWeatherForecastFromApi($location, $days);
+        $forecastData = $cached === null
+            ? $this->fetchWeatherForecastFromApi($location, $days)
+            : Cached::record($cached) ?? [];
 
+        if ($cached === null) {
             // Cache the result
             $this->cache->set($cacheKey, $forecastData, $forecastCacheTtl);
         }
@@ -83,6 +88,9 @@ class Weather
         ];
     }
 
+    /**
+     * @return array<string, mixed>
+     */
     private function fetchCurrentWeatherFromApi(string $location): array
     {
         $url = "{$this->baseUrl}/weather/now";
@@ -93,30 +101,34 @@ class Weather
 
         $response = $this->makeApiRequest($url, $params);
 
-        if (!isset($response['code']) || $response['code'] !== '200') {
-            $errorMsg = isset($response['code']) ? $response['code'] : 'No response code';
-            throw new UpstreamException('Weather service returned an error response', "QWeather current API error code: {$errorMsg}. Response: " . json_encode($response));
+        $code = Row::string($response, 'code');
+        if ($code !== '200') {
+            $errorMsg = $code ?? 'No response code';
+            throw new UpstreamException('Weather service returned an error response', "QWeather current API error code: {$errorMsg}. Response: " . Json::encode($response));
         }
 
-        $weather = $response['now'];
+        $weather = Row::map($response, 'now');
 
         return [
             'location' => $location,
-            'temperature' => $weather['temp'],
-            'feels_like' => $weather['feelsLike'],
-            'condition' => $weather['text'],
-            'condition_code' => $weather['icon'],
-            'humidity' => $weather['humidity'],
-            'pressure' => $weather['pressure'],
-            'visibility' => $weather['vis'],
-            'wind_direction' => $weather['windDir'],
-            'wind_speed' => $weather['windSpeed'],
-            'wind_scale' => $weather['windScale'],
-            'update_time' => $weather['obsTime'],
-            'api_response_code' => $response['code']
+            'temperature' => Row::raw($weather, 'temp'),
+            'feels_like' => Row::raw($weather, 'feelsLike'),
+            'condition' => Row::raw($weather, 'text'),
+            'condition_code' => Row::raw($weather, 'icon'),
+            'humidity' => Row::raw($weather, 'humidity'),
+            'pressure' => Row::raw($weather, 'pressure'),
+            'visibility' => Row::raw($weather, 'vis'),
+            'wind_direction' => Row::raw($weather, 'windDir'),
+            'wind_speed' => Row::raw($weather, 'windSpeed'),
+            'wind_scale' => Row::raw($weather, 'windScale'),
+            'update_time' => Row::raw($weather, 'obsTime'),
+            'api_response_code' => $code
         ];
     }
 
+    /**
+     * @return array<string, mixed>
+     */
     private function fetchWeatherForecastFromApi(string $location, int $days): array
     {
         // QWeather v7 only supports 3d/7d/10d/15d/30d endpoints.
@@ -139,39 +151,46 @@ class Weather
 
         $response = $this->makeApiRequest($url, $params);
 
-        if (!isset($response['code']) || $response['code'] !== '200') {
-            $errorMsg = isset($response['code']) ? $response['code'] : 'No response code';
-            throw new UpstreamException('Weather service returned an error response', "QWeather forecast API error code: {$errorMsg}. Response: " . json_encode($response));
+        $code = Row::string($response, 'code');
+        if ($code !== '200') {
+            $errorMsg = $code ?? 'No response code';
+            throw new UpstreamException('Weather service returned an error response', "QWeather forecast API error code: {$errorMsg}. Response: " . Json::encode($response));
         }
 
         $forecast = [];
-        foreach ($response['daily'] as $day) {
+        foreach (Row::list($response, 'daily') as $day) {
+            $row = Cached::record($day) ?? [];
+
             $forecast[] = [
-                'date' => $day['fxDate'],
-                'temp_max' => $day['tempMax'],
-                'temp_min' => $day['tempMin'],
-                'condition_day' => $day['textDay'],
-                'condition_night' => $day['textNight'],
-                'icon_day' => $day['iconDay'],
-                'icon_night' => $day['iconNight'],
-                'humidity' => $day['humidity'],
-                'pressure' => $day['pressure'],
-                'wind_direction' => $day['windDirDay'],
-                'wind_speed' => $day['windSpeedDay'],
-                'wind_scale' => $day['windScaleDay'],
-                'sunrise' => $day['sunrise'],
-                'sunset' => $day['sunset']
+                'date' => Row::raw($row, 'fxDate'),
+                'temp_max' => Row::raw($row, 'tempMax'),
+                'temp_min' => Row::raw($row, 'tempMin'),
+                'condition_day' => Row::raw($row, 'textDay'),
+                'condition_night' => Row::raw($row, 'textNight'),
+                'icon_day' => Row::raw($row, 'iconDay'),
+                'icon_night' => Row::raw($row, 'iconNight'),
+                'humidity' => Row::raw($row, 'humidity'),
+                'pressure' => Row::raw($row, 'pressure'),
+                'wind_direction' => Row::raw($row, 'windDirDay'),
+                'wind_speed' => Row::raw($row, 'windSpeedDay'),
+                'wind_scale' => Row::raw($row, 'windScaleDay'),
+                'sunrise' => Row::raw($row, 'sunrise'),
+                'sunset' => Row::raw($row, 'sunset')
             ];
         }
 
         return [
             'location' => $location,
             'forecast' => $forecast,
-            'update_time' => $response['updateTime'],
-            'api_response_code' => $response['code']
+            'update_time' => Row::raw($response, 'updateTime'),
+            'api_response_code' => $code
         ];
     }
 
+    /**
+     * @param array<string, mixed> $params Query string parameters.
+     * @return array<string, mixed>
+     */
     private function makeApiRequest(string $url, array $params): array
     {
         $queryString = http_build_query($params);
@@ -192,7 +211,7 @@ class Weather
         $error = curl_error($ch);
         curl_close($ch);
 
-        if ($response === false || !empty($error)) {
+        if (!is_string($response) || !empty($error)) {
             throw new UpstreamException('Weather service is unreachable', "URL: {$fullUrl}. cURL error: {$error}");
         }
 
@@ -208,9 +227,10 @@ class Weather
             throw new UpstreamException('Weather service error', "QWeather returned HTTP {$httpCode}. URL: {$fullUrl}. Response: {$response}");
         }
 
-        $decoded = json_decode($response, true);
-        if ($decoded === null) {
-            throw new UpstreamException('Invalid response from weather service', "Unparseable JSON from QWeather. Raw response: {$response}");
+        try {
+            $decoded = Json::decodeObject($response);
+        } catch (\JsonException $e) {
+            throw new UpstreamException('Invalid response from weather service', "Unparseable JSON from QWeather. Raw response: {$response}", $e);
         }
 
         return $decoded;

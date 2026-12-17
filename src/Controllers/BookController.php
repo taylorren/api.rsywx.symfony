@@ -10,6 +10,8 @@ use OpenApi\Attributes as OA;
 use App\Exceptions\NotFoundException;
 use App\Exceptions\ValidationException;
 use App\Config\Config;
+use App\Support\Cast;
+use App\Support\Json;
 
 
 #[OA\Info(
@@ -93,10 +95,13 @@ class BookController
             'cached' => $result['from_cache']
         ];
 
-        $response->getBody()->write(json_encode($data));
+        $response->getBody()->write(Json::encode($data));
         return $response->withHeader('Content-Type', 'application/json');
     }
 
+    /**
+     * @param array<string, string> $args Route placeholders from Slim.
+     */
     #[OA\Get(
         path: "/books/{bookid}",
         summary: "Get book details",
@@ -221,10 +226,13 @@ class BookController
             'cached' => $result['from_cache']
         ];
 
-        $response->getBody()->write(json_encode($data));
+        $response->getBody()->write(Json::encode($data));
         return $response->withHeader('Content-Type', 'application/json');
     }
 
+    /**
+     * @param array<string, string> $args Route placeholders from Slim.
+     */
     #[OA\Get(
         path: "/books/latest/{count}",
         summary: "Get latest books",
@@ -295,10 +303,13 @@ class BookController
             'cached' => $result['from_cache']
         ];
 
-        $response->getBody()->write(json_encode($data));
+        $response->getBody()->write(Json::encode($data));
         return $response->withHeader('Content-Type', 'application/json');
     }
 
+    /**
+     * @param array<string, string> $args Route placeholders from Slim.
+     */
     #[OA\Get(
         path: "/books/random/{count}",
         summary: "Get random books",
@@ -369,10 +380,13 @@ class BookController
             'cached' => $result['from_cache']
         ];
 
-        $response->getBody()->write(json_encode($data));
+        $response->getBody()->write(Json::encode($data));
         return $response->withHeader('Content-Type', 'application/json');
     }
 
+    /**
+     * @param array<string, string> $args Route placeholders from Slim.
+     */
     #[OA\Get(
         path: "/books/last_visited/{count}",
         summary: "Get recently visited books",
@@ -442,10 +456,13 @@ class BookController
             'cached' => $result['from_cache']
         ];
 
-        $response->getBody()->write(json_encode($data));
+        $response->getBody()->write(Json::encode($data));
         return $response->withHeader('Content-Type', 'application/json');
     }
 
+    /**
+     * @param array<string, string> $args Route placeholders from Slim.
+     */
     #[OA\Get(
         path: "/books/forgotten/{count}",
         summary: "Get forgotten books",
@@ -514,10 +531,13 @@ class BookController
             'cached' => $result['from_cache']
         ];
 
-        $response->getBody()->write(json_encode($data));
+        $response->getBody()->write(Json::encode($data));
         return $response->withHeader('Content-Type', 'application/json');
     }
 
+    /**
+     * @param array<string, string> $args Route placeholders from Slim.
+     */
     #[OA\Get(
         path: "/books/today/{month}/{date}",
         summary: "Get books for specific date",
@@ -628,7 +648,7 @@ class BookController
             'date_info' => $result['date_info']
         ];
 
-        $response->getBody()->write(json_encode($data));
+        $response->getBody()->write(Json::encode($data));
         return $response->withHeader('Content-Type', 'application/json');
     }
 
@@ -707,7 +727,7 @@ class BookController
             'date_info' => $result['date_info']
         ];
 
-        $response->getBody()->write(json_encode($data));
+        $response->getBody()->write(Json::encode($data));
         return $response->withHeader('Content-Type', 'application/json');
     }
 
@@ -783,10 +803,13 @@ class BookController
             'period_info' => $result['period_info']
         ];
 
-        $response->getBody()->write(json_encode($data));
+        $response->getBody()->write(Json::encode($data));
         return $response->withHeader('Content-Type', 'application/json');
     }
 
+    /**
+     * @param array<string, string> $args Route placeholders from Slim.
+     */
     #[OA\Get(
         path: "/books/list/{type?}/{value?}",
         summary: "List/search books",
@@ -896,10 +919,13 @@ class BookController
             'pagination' => $result['pagination']
         ];
         
-        $response->getBody()->write(json_encode($data));
+        $response->getBody()->write(Json::encode($data));
         return $response->withHeader('Content-Type', 'application/json');
     }
 
+    /**
+     * @param array<string, string> $args Route placeholders from Slim.
+     */
     #[OA\Post(
         path: "/books/{bookid}/tags",
         summary: "Add tags to a book",
@@ -954,13 +980,22 @@ class BookController
         $bookid = $args['bookid'];
         $body = $request->getBody()->getContents();
         $data = json_decode($body, true);
-        
-        if (!isset($data['tags']) || !is_array($data['tags'])) {
+
+        $requestTags = is_array($data) ? ($data['tags'] ?? null) : null;
+        if (!is_array($requestTags)) {
             throw new ValidationException('Tags array is required');
         }
-        
+
+        $tags = [];
+        foreach ($requestTags as $tag) {
+            $tagValue = Cast::string($tag);
+            if ($tagValue !== null && $tagValue !== '') {
+                $tags[] = $tagValue;
+            }
+        }
+
         $bookModel = new Book();
-        $result = $bookModel->addBookTags($bookid, $data['tags']);
+        $result = $bookModel->addBookTags($bookid, $tags);
         
         $responseData = [
             'success' => true,
@@ -969,10 +1004,13 @@ class BookController
             'duplicate_tags' => $result['duplicates']
         ];
         
-        $response->getBody()->write(json_encode($responseData));
+        $response->getBody()->write(Json::encode($responseData));
         return $response->withHeader('Content-Type', 'application/json');
     }
 
+    /**
+     * @param array<string, string> $args Route placeholders from Slim.
+     */
     #[OA\Get(
         path: "/books/{bookid}/related/{count?}",
         summary: "Get related books",
@@ -1069,8 +1107,8 @@ class BookController
         $data = [
             'success' => true,
             'data' => $result['data'],
-            'categories' => $result['categories'] ?? [],
-            'discovery_info' => $result['discovery_info'] ?? [],
+            'categories' => $result['categories'],
+            'discovery_info' => $result['discovery_info'],
             'algorithm_info' => [
                 'primary_factors' => $result['primary_factors'],
                 'computation_time' => $computationTime . 'ms',
@@ -1078,10 +1116,13 @@ class BookController
             ]
         ];
 
-        $response->getBody()->write(json_encode($data));
+        $response->getBody()->write(Json::encode($data));
         return $response->withHeader('Content-Type', 'application/json');
     }
 
+    /**
+     * @param array<string, string> $args Route placeholders from Slim.
+     */
     #[OA\Get(
         path: "/books/popular/{count}",
         summary: "Get most popular books",
@@ -1166,10 +1207,13 @@ class BookController
             'cached' => $result['from_cache']
         ];
 
-        $response->getBody()->write(json_encode($data));
+        $response->getBody()->write(Json::encode($data));
         return $response->withHeader('Content-Type', 'application/json');
     }
 
+    /**
+     * @param array<string, string> $args Route placeholders from Slim.
+     */
     #[OA\Get(
         path: "/books/unpopular/{count}",
         summary: "Get most unpopular books",
@@ -1254,7 +1298,7 @@ class BookController
             'cached' => $result['from_cache']
         ];
 
-        $response->getBody()->write(json_encode($data));
+        $response->getBody()->write(Json::encode($data));
         return $response->withHeader('Content-Type', 'application/json');
 
     }

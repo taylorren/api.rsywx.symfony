@@ -8,6 +8,7 @@ use OpenApi\Attributes as OA;
 use App\Models\WordOfTheDay;
 use App\Models\QuoteOfTheDay;
 use App\Models\Weather;
+use App\Support\Json;
 
 class MiscController
 {
@@ -50,7 +51,7 @@ class MiscController
             'cached' => $result['from_cache']
         ];
         
-        $response->getBody()->write(json_encode($data));
+        $response->getBody()->write(Json::encode($data));
         return $response->withHeader('Content-Type', 'application/json');
     }
 
@@ -91,7 +92,7 @@ class MiscController
             'cached' => $result['from_cache']
         ];
         
-        $response->getBody()->write(json_encode($data));
+        $response->getBody()->write(Json::encode($data));
         return $response->withHeader('Content-Type', 'application/json');
     }
 
@@ -155,7 +156,7 @@ class MiscController
             'cached' => $result['from_cache']
         ];
         
-        $response->getBody()->write(json_encode($data));
+        $response->getBody()->write(Json::encode($data));
         return $response->withHeader('Content-Type', 'application/json');
     }
 
@@ -234,7 +235,7 @@ class MiscController
             'cached' => $result['from_cache']
         ];
         
-        $response->getBody()->write(json_encode($data));
+        $response->getBody()->write(Json::encode($data));
         return $response->withHeader('Content-Type', 'application/json');
     }
 }

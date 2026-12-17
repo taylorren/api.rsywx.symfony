@@ -8,6 +8,7 @@ use Psr\Http\Message\ServerRequestInterface as Request;
 use Psr\Http\Server\MiddlewareInterface;
 use Psr\Http\Server\RequestHandlerInterface as RequestHandler;
 use Slim\Exception\HttpException;
+use App\Support\Json;
 
 /**
  * Renders every exception as a consistent JSON error body:
@@ -62,7 +63,7 @@ class ErrorHandlerMiddleware implements MiddlewareInterface
         }
 
         $response = new \Slim\Psr7\Response();
-        $response->getBody()->write(json_encode($payload));
+        $response->getBody()->write(Json::encode($payload));
 
         return $response
             ->withStatus($status)

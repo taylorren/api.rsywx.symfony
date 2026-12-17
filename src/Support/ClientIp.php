@@ -29,6 +29,18 @@ final class ClientIp
     ];
 
     /**
+     * Read a server variable as a trimmed string; empty when absent or not a scalar.
+     *
+     * @param array<string,mixed> $server
+     */
+    private static function headerValue(array $server, string $key): string
+    {
+        $value = $server[$key] ?? '';
+
+        return is_scalar($value) ? trim((string) $value) : '';
+    }
+
+    /**
      * Resolve the client IP from server variables, honouring forwarded headers
      * only when REMOTE_ADDR is a trusted proxy.
      *
@@ -37,7 +49,7 @@ final class ClientIp
      */
     public static function resolve(array $server, array $trustedProxies = []): ?string
     {
-        $remoteAddr = isset($server['REMOTE_ADDR']) ? trim((string) $server['REMOTE_ADDR']) : '';
+        $remoteAddr = self::headerValue($server, 'REMOTE_ADDR');
 
         // Only trust forwarding headers when the immediate peer is a known proxy.
         if ($remoteAddr === '' || !self::isTrusted($remoteAddr, $trustedProxies)) {
@@ -49,7 +61,7 @@ final class ClientIp
                 continue;
             }
 
-            foreach (explode(',', (string) $server[$header]) as $candidate) {
+            foreach (explode(',', self::headerValue($server, $header)) as $candidate) {
                 $candidate = self::stripPort(trim($candidate));
                 // The peer is a trusted proxy, so the left-most entry is the
                 // original client. Return the first syntactically valid IP.

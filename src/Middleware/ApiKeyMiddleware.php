@@ -8,6 +8,7 @@ use Psr\Http\Message\ServerRequestInterface as Request;
 use Psr\Http\Server\MiddlewareInterface;
 use Psr\Http\Server\RequestHandlerInterface as RequestHandler;
 use Slim\Psr7\Response as SlimResponse;
+use App\Support\Json;
 
 /**
  * Enforces the shared API key.
@@ -24,7 +25,7 @@ class ApiKeyMiddleware implements MiddlewareInterface
     public function process(Request $request, RequestHandler $handler): Response
     {
         $uri = $request->getUri()->getPath();
-        $healthAlias = '/api/' . ($_ENV['API_VERSION'] ?? 'v1') . '/health';
+        $healthAlias = '/api/' . (Config::get('API_VERSION', 'v1') ?? 'v1') . '/health';
 
         if (
             $request->getMethod() === 'OPTIONS'
@@ -41,11 +42,11 @@ class ApiKeyMiddleware implements MiddlewareInterface
             $provided = (string) ($request->getQueryParams()['api_key'] ?? '');
         }
 
-        $expected = (string) ($_ENV['API_KEY'] ?? '');
+        $expected = Config::get('API_KEY', '') ?? '';
 
         if ($expected === '' || $provided === '' || !hash_equals($expected, $provided)) {
             $response = new SlimResponse();
-            $response->getBody()->write(json_encode([
+            $response->getBody()->write(Json::encode([
                 'success' => false,
                 'message' => 'Invalid or missing API key',
             ]));

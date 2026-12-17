@@ -13,13 +13,19 @@ final class Config
 {
     public static function get(string $key, ?string $default = null): ?string
     {
+        // $_ENV is mixed: values come from .env parsing, unresolved phpunit
+        // placeholder strings or the process environment. Only scalars count.
         $value = $_ENV[$key] ?? null;
-        if ($value === null || $value === '') {
-            $envValue = getenv($key);
-            $value = ($envValue === false || $envValue === '') ? null : $envValue;
+        if (is_scalar($value) && (string) $value !== '') {
+            return (string) $value;
         }
 
-        return $value ?? $default;
+        $envValue = getenv($key);
+        if ($envValue !== false && $envValue !== '') {
+            return $envValue;
+        }
+
+        return $default;
     }
 
     public static function bool(string $key, bool $default = false): bool

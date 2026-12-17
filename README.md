@@ -107,6 +107,13 @@ The API implements intelligent caching:
 
 ## Development
 
+### Static analysis
+```bash
+composer phpstan            # PHPStan level 9 over src/, config/, public/, bin/
+composer phpstan-baseline   # generate phpstan-baseline.neon (only if needed)
+```
+The configuration lives in `phpstan.neon` (level 9, cache in `var/phpstan/`).
+
 ### Health Check
 ```bash
 curl http://your-domain/health

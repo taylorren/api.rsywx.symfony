@@ -42,3 +42,6 @@ docs/api-docs.json
 docs/api-docs.yaml
 public/api-docs.json
 public/api-docs.yaml
+
+# PHPStan
+var/phpstan/

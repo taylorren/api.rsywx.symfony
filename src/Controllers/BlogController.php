@@ -10,6 +10,8 @@ use App\WordPress\SimpleWordPressDB;
 use Psr\Http\Message\ResponseInterface as Response;
 use Psr\Http\Message\ServerRequestInterface as Request;
 use OpenApi\Attributes as OA;
+use App\Support\Cached;
+use App\Support\Json;
 
 /**
  * Blog Controller
@@ -41,6 +43,9 @@ class BlogController
         $this->cache = new ApcuCache();
     }
 
+    /**
+     * @param array<string, string> $args Route placeholders from Slim.
+     */
     #[OA\Get(
         path: "/blogs/today/{month}/{day}",
         summary: "Get blog posts for specific date",
@@ -121,11 +126,17 @@ class BlogController
         $queryParams = $request->getQueryParams();
         $forceRefresh = isset($queryParams['refresh']) && $queryParams['refresh'] === 'true';
 
+        $fromCache = false;
         $posts = $this->fetchPostsOnThisDay($month, $day, $forceRefresh, $fromCache);
 
         // Prepare date info
         $currentMonth = $month ?? (int)date('n');
         $currentDay = $day ?? (int)date('j');
+        // setDate() normalises overflowing days (Feb 30 -> Mar 1) exactly like
+        // mktime() did, but returns an object instead of int|false.
+        $dateString = (new \DateTimeImmutable())
+            ->setDate((int)date('Y'), $currentMonth, $currentDay)
+            ->format('F j');
 
         $data = [
             'success' => true,
@@ -133,14 +144,14 @@ class BlogController
             'date_info' => [
                 'month' => $currentMonth,
                 'day' => $currentDay,
-                'date_string' => date('F j', mktime(0, 0, 0, $currentMonth, $currentDay)),
+                'date_string' => $dateString,
                 'is_today' => ($month === null && $day === null)
             ],
             'count' => count($posts),
             'cached' => $fromCache
         ];
 
-        $response->getBody()->write(json_encode($data));
+        $response->getBody()->write(Json::encode($data));
         return $response->withHeader('Content-Type', 'application/json');
     }
 
@@ -165,25 +176,22 @@ class BlogController
 
     /**
      * Cached wrapper around SimpleWordPressDB::getPostsOnThisDay().
-     * Returns [posts, fromCache].
+     *
+     * @param-out bool $fromCache
+     * @return array<int, array<string, mixed>>
      */
-    private function fetchPostsOnThisDay(?int $month, ?int $day, bool $forceRefresh, ?bool &$fromCache): array
+    private function fetchPostsOnThisDay(?int $month, ?int $day, bool $forceRefresh, bool &$fromCache): array
     {
         $currentMonth = $month ?? (int)date('n');
         $currentDay = $day ?? (int)date('j');
         $cacheKey = "blogs_on_this_day_{$currentMonth}_{$currentDay}";
 
-        $posts = null;
-        if (!$forceRefresh) {
-            $cached = $this->cache->get($cacheKey);
-            if (is_array($cached)) {
-                $posts = $cached;
-            }
-        }
+        $cached = $forceRefresh ? null : $this->cache->get($cacheKey);
+        $posts = Cached::rows($cached);
 
-        $fromCache = ($posts !== null);
+        $fromCache = ($cached !== null);
 
-        if ($posts === null) {
+        if ($cached === null) {
             try {
                 $posts = $this->wpdb->getPostsOnThisDay($month, $day);
             } catch (\PDOException $e) {
@@ -255,6 +263,9 @@ class BlogController
         return $this->todayWithParams($request, $response);
     }
 
+    /**
+     * @param array<string, string> $args Route placeholders from Slim.
+     */
     #[OA\Get(
         path: "/blogs/latest/{count}",
         summary: "Get latest blog posts",
@@ -341,7 +352,7 @@ class BlogController
             'cached' => $fromCache
         ];
 
-        $response->getBody()->write(json_encode($data));
+        $response->getBody()->write(Json::encode($data));
         return $response->withHeader('Content-Type', 'application/json');
     }
 }

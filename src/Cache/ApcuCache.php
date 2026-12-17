@@ -84,6 +84,9 @@ class ApcuCache
         return $this->get($key) !== null;
     }
 
+    /**
+     * @return array<string, mixed>
+     */
     public function getStats(): array
     {
         if ($this->apcuAvailable) {

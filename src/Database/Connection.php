@@ -2,6 +2,7 @@
 
 namespace App\Database;
 
+use App\Config\Config;
 use PDO;
 use PDOException;
 
@@ -12,11 +13,11 @@ class Connection
 
     private function __construct()
     {
-        $host = $_ENV['DB_HOST'];
-        $dbname = $_ENV['DB_NAME'];
-        $username = $_ENV['DB_USER'];
-        $password = $_ENV['DB_PASSWORD'];
-        $charset = $_ENV['DB_CHARSET'] ?? 'utf8mb4';
+        $host = Config::get('DB_HOST', 'localhost') ?? 'localhost';
+        $dbname = Config::get('DB_NAME', 'rsywx') ?? 'rsywx';
+        $username = Config::get('DB_USER', 'root') ?? 'root';
+        $password = Config::get('DB_PASSWORD', '') ?? '';
+        $charset = Config::get('DB_CHARSET', 'utf8mb4') ?? 'utf8mb4';
 
         $dsn = "mysql:host={$host};dbname={$dbname};charset={$charset}";
 

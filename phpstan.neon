@@ -1,0 +1,10 @@
+parameters:
+    level: 9
+    paths:
+        - src
+        - config
+        - public
+        - bin
+        - bootstrap-app.php
+        - generate-docs.php
+    tmpDir: var/phpstan

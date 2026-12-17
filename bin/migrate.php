@@ -12,11 +12,14 @@
 
 require __DIR__ . '/../config/env.php'; // loads vendor/autoload + .env
 
-$host = $_ENV['DB_HOST'] ?? 'localhost';
-$name = $_ENV['DB_NAME'] ?? 'rsywx';
-$user = $_ENV['DB_USER'] ?? 'root';
-$pass = $_ENV['DB_PASSWORD'] ?? '';
-$charset = $_ENV['DB_CHARSET'] ?? 'utf8mb4';
+use App\Config\Config;
+use App\Database\Statement;
+
+$host = Config::get('DB_HOST', 'localhost') ?? 'localhost';
+$name = Config::get('DB_NAME', 'rsywx') ?? 'rsywx';
+$user = Config::get('DB_USER', 'root') ?? 'root';
+$pass = Config::get('DB_PASSWORD', '') ?? '';
+$charset = Config::get('DB_CHARSET', 'utf8mb4') ?? 'utf8mb4';
 
 $pdo = new PDO(
     "mysql:host={$host};dbname={$name};charset={$charset}",
@@ -32,7 +35,7 @@ $pdo->exec(
     ') ENGINE=InnoDB DEFAULT CHARSET=utf8mb4'
 );
 
-$applied = $pdo->query('SELECT filename FROM schema_migrations')->fetchAll(PDO::FETCH_COLUMN);
+$applied = Statement::query($pdo, 'SELECT filename FROM schema_migrations')->fetchAll(PDO::FETCH_COLUMN);
 
 $files = glob(__DIR__ . '/../migrations/*.sql') ?: [];
 sort($files, SORT_STRING);

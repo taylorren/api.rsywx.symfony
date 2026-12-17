@@ -3,6 +3,7 @@
 namespace App\Models;
 
 use App\Config\Config;
+use App\Support\Cast;
 
 class BookResponse
 {
@@ -51,6 +52,7 @@ class BookResponse
     public mixed $tags = null;
     public mixed $reviews = null;
 
+    /** @var list<string> */
     private array $setFields = [];
 
     /** Fields documented as integers. */
@@ -70,28 +72,23 @@ class BookResponse
     private function normalizeTypes(): void
     {
         foreach (self::INT_FIELDS as $field) {
-            if ($this->$field !== null) {
-                $this->$field = (int) $this->$field;
-            }
+            $this->$field = Cast::int($this->$field) ?? $this->$field;
         }
 
         foreach (self::FLOAT_FIELDS as $field) {
-            if ($this->$field !== null) {
-                $this->$field = (float) $this->$field;
-            }
+            $this->$field = Cast::float($this->$field) ?? $this->$field;
         }
 
         foreach (self::BOOL_FIELDS as $field) {
-            if ($this->$field !== null) {
-                $this->$field = (bool) $this->$field;
-            }
+            $this->$field = Cast::bool($this->$field) ?? $this->$field;
         }
 
-        if ($this->bookid !== null) {
-            $this->bookid = (string) $this->bookid;
-        }
+        $this->bookid = Cast::string($this->bookid) ?? $this->bookid;
     }
 
+    /**
+     * @param array<string, mixed> $data
+     */
     public function __construct(array $data = [])
     {
         foreach ($data as $key => $value) {
@@ -102,8 +99,9 @@ class BookResponse
         }
 
         // Always ensure cover_uri is set
-        if ($this->bookid && !$this->cover_uri) {
-            $this->cover_uri = Config::coverUri((string) $this->bookid);
+        $bookid = Cast::string($this->bookid);
+        if ($bookid !== null && $bookid !== '' && !$this->cover_uri) {
+            $this->cover_uri = Config::coverUri($bookid);
             $this->setFields[] = 'cover_uri';
         }
 
@@ -122,6 +120,8 @@ class BookResponse
 
     /**
      * Convert to array, excluding null values for cleaner JSON
+     *
+     * @return array<string, mixed>
      */
     public function toArray(bool $includeNulls = false): array
     {
@@ -153,6 +153,9 @@ class BookResponse
 
     /**
      * Create from database row with field mapping
+     *
+     * @param array<string, mixed>  $row
+     * @param array<string, string> $fieldMappings Response field => database column.
      */
     public static function fromDatabaseRow(array $row, array $fieldMappings = []): self
     {

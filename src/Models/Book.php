@@ -6,7 +6,11 @@ use App\Database\Connection;
 use App\Exceptions\NotFoundException;
 use App\Cache\ApcuCache;
 use App\Config\Config;
+use App\Database\Statement;
+use App\Support\Cast;
+use App\Support\Cached;
 use App\Support\ClientIp;
+use App\Support\Row;
 use PDO;
 
 class Book
@@ -21,37 +25,37 @@ class Book
         $this->cache = new ApcuCache();
     }
 
+    /**
+     * @return array{data: array<string, mixed>, from_cache: bool}|null
+     */
     public function getBookDetail(string $bookid, bool $forceRefresh = false, bool $recordVisit = true): ?array
     {
         $cacheKey = "book_detail_{$bookid}";
 
-        // Get cached book data
-        $bookData = null;
-        if (!$forceRefresh) {
-            $bookData = $this->cache->get($cacheKey);
-        }
-
-        $fromCache = ($bookData !== null);
+        $cachedBook = $forceRefresh ? null : Cached::record($this->cache->get($cacheKey));
+        $fromCache = ($cachedBook !== null);
 
         // If not cached, fetch from database
+        $bookData = $cachedBook ?? $this->fetchBookDataFromDb($bookid);
+
         if ($bookData === null) {
-            $bookData = $this->fetchBookDataFromDb($bookid);
+            return null; // Book not found
+        }
 
-            if ($bookData === null) {
-                return null; // Book not found
-            }
-
+        if ($cachedBook === null) {
             // Cache the book data
             $this->cache->set($cacheKey, $bookData, $this->cacheTtl);
         }
 
+        $bookId = Row::int($bookData, 'id');
+
         // Always get fresh visit data
-        $visitData = $this->getBookVisitData($bookData['id']);
+        $visitData = $this->getBookVisitData($bookId);
 
         // Update visit record when book is accessed (unless suppressed by the
         // caller, e.g. for prefetches / hover preloads -> ?visit=false).
         if ($recordVisit) {
-            $this->updateVisit($bookData['id']);
+            $this->updateVisit($bookId);
         }
 
         // Merge cached book data with fresh visit data
@@ -61,6 +65,9 @@ class Book
         ];
     }
 
+    /**
+     * @return array<string, mixed>|null
+     */
     private function fetchBookDataFromDb(string $bookid): ?array
     {
         // Get complete book information with all related data - FULL COVERAGE
@@ -77,32 +84,32 @@ class Book
             WHERE b.bookid = ? AND b.location NOT IN ('na', '--')
         ";
 
-        $stmt = $this->db->prepare($query);
+        $stmt = Statement::prepare($this->db, $query);
         $stmt->execute([$bookid]);
-        $book = $stmt->fetch();
+        $book = Statement::fetchRow($stmt);
 
         if (!$book) {
             return null;
         }
 
         // Get tags for this book
-        $book['tags'] = $this->getBookTags($book['id']);
+        $book['tags'] = $this->getBookTags(Row::int($book, 'id'));
 
         // Get reviews for this book
-        $book['reviews'] = $this->getBookReviews($book['id']);
+        $book['reviews'] = $this->getBookReviews(Row::int($book, 'id'));
 
         // Add generated cover URI
-        $book['cover_uri'] = Config::coverUri((string) $book['bookid']);
+        $book['cover_uri'] = Config::coverUri(Row::string($book, 'bookid', '') ?? '');
 
         // Convert fields to proper types for complete coverage
-        $book['id'] = (int)$book['id'];
-        $book['translated'] = (bool)$book['translated'];
-        $book['instock'] = (bool)$book['instock'];
+        $book['id'] = Row::int($book, 'id');
+        $book['translated'] = Row::bool($book, 'translated');
+        $book['instock'] = Row::bool($book, 'instock');
 
         // Numeric fields with null handling
-        $book['price'] = $book['price'] !== null ? (float)$book['price'] : null;
-        $book['kword'] = $book['kword'] !== null ? (int)$book['kword'] : null;
-        $book['page'] = $book['page'] !== null ? (int)$book['page'] : null;
+        $book['price'] = Cast::float(Row::raw($book, 'price'));
+        $book['kword'] = Cast::int(Row::raw($book, 'kword'));
+        $book['page'] = Cast::int(Row::raw($book, 'page'));
 
         // String fields with null handling (ensure consistent null values)
         $book['copyrighter'] = $book['copyrighter'] ?: null;
@@ -115,15 +122,18 @@ class Book
         return $book;
     }
 
+    /**
+     * @return list<string>
+     */
     private function getBookTags(int $bookId): array
     {
         $query = "SELECT tag FROM book_taglist WHERE bid = ? ORDER BY tag";
-        $stmt = $this->db->prepare($query);
+        $stmt = Statement::prepare($this->db, $query);
         $stmt->execute([$bookId]);
 
         $tags = [];
-        while ($row = $stmt->fetch()) {
-            $tags[] = $row['tag'];
+        foreach (Statement::each($stmt) as $row) {
+            $tags[] = Row::string($row, 'tag', '') ?? '';
         }
 
         return $tags;
@@ -132,29 +142,34 @@ class Book
     /**
      * Batch-load tags for many books in one query.
      *
-     * @param int[] $bookIds
-     * @return array<int, string[]> map of book id => tag list
+     * @param array<int, mixed> $bookIds
+     * @return array<int, list<string>> map of book id => tag list
      */
     private function getTagsForBooks(array $bookIds): array
     {
-        $bookIds = array_values(array_unique(array_filter(array_map('intval', $bookIds))));
+        $bookIds = array_values(array_unique(array_filter(
+            array_map(static fn ($id): int => Cast::int($id) ?? 0, $bookIds)
+        )));
         if (empty($bookIds)) {
             return [];
         }
 
         $placeholders = implode(',', array_fill(0, count($bookIds), '?'));
         $query = "SELECT bid, tag FROM book_taglist WHERE bid IN ($placeholders) ORDER BY bid, tag";
-        $stmt = $this->db->prepare($query);
+        $stmt = Statement::prepare($this->db, $query);
         $stmt->execute($bookIds);
 
         $map = [];
-        while ($row = $stmt->fetch()) {
-            $map[(int) $row['bid']][] = $row['tag'];
+        foreach (Statement::each($stmt) as $row) {
+            $map[Row::int($row, 'bid')][] = Row::string($row, 'tag', '') ?? '';
         }
 
         return $map;
     }
 
+    /**
+     * @return list<array<string, mixed>>
+     */
     private function getBookReviews(int $bookId): array
     {
         $query = "
@@ -165,12 +180,15 @@ class Book
             ORDER BY r.datein DESC
         ";
 
-        $stmt = $this->db->prepare($query);
+        $stmt = Statement::prepare($this->db, $query);
         $stmt->execute([$bookId]);
 
-        return $stmt->fetchAll();
+        return Statement::fetchAll($stmt);
     }
 
+    /**
+     * @return array{total_visits: int, last_visited: mixed}
+     */
     private function getBookVisitData(int $bookId): array
     {
         // total_visits and last_visit are denormalized onto book_book (both
@@ -184,30 +202,30 @@ class Book
             WHERE id = ?
         ";
 
-        $stmt = $this->db->prepare($query);
+        $stmt = Statement::prepare($this->db, $query);
         $stmt->execute([$bookId]);
-        $result = $stmt->fetch();
+        $result = Statement::fetchRow($stmt);
 
         return [
-            'total_visits' => $result ? (int)$result['total_visits'] : 0,
-            'last_visited' => $result ? $result['last_visit'] : null
+            'total_visits' => Row::int($result, 'total_visits'),
+            'last_visited' => Row::raw($result, 'last_visit')
         ];
     }
 
+    /**
+     * @return array{data: list<array<string, mixed>>, from_cache: bool}
+     */
     public function getLatestBooks(int $count = 1, bool $forceRefresh = false): array
     {
         $cacheKey = "latest_books_{$count}";
 
         // Get cached data
-        $booksData = null;
-        if (!$forceRefresh) {
-            $booksData = $this->cache->get($cacheKey);
-        }
-
-        $fromCache = ($booksData !== null);
+        $cachedBooks = $forceRefresh ? null : $this->cache->get($cacheKey);
+        $booksData = Cached::rows($cachedBooks);
+        $fromCache = ($cachedBooks !== null);
 
         // If not cached, fetch from database using new unified system
-        if ($booksData === null) {
+        if ($cachedBooks === null) {
             $queryBuilder = new BookQueryBuilder();
             $books = $queryBuilder
                 ->includeFields(['purchase'])
@@ -246,6 +264,9 @@ class Book
         return $this->cache->clear();
     }
 
+    /**
+     * @return array{data: list<array<string, mixed>>, from_cache: bool}
+     */
     public function getRandomBooks(int $count = 1, bool $forceRefresh = false): array
     {
         $cacheKey = "random_books_{$count}";
@@ -254,14 +275,11 @@ class Book
         $randomCacheTtl = 3600; // 1 hour
 
         // Get cached data
-        $booksData = null;
-        if (!$forceRefresh) {
-            $booksData = $this->cache->get($cacheKey);
-        }
+        $cachedBooks = $forceRefresh ? null : $this->cache->get($cacheKey);
+        $booksData = Cached::rows($cachedBooks);
+        $fromCache = ($cachedBooks !== null);
 
-        $fromCache = ($booksData !== null);
-
-        if ($booksData === null) {
+        if ($cachedBooks === null) {
             $queryBuilder = new BookQueryBuilder();
             $queryBuilder->includeFields(['purchase', 'visit_stats']);
 
@@ -300,20 +318,20 @@ class Book
         return $this->cache->clear();
     }
 
+    /**
+     * @return array{data: list<array<string, mixed>>, from_cache: bool}
+     */
     public function getLastVisitedBooks(int $count = 1, bool $forceRefresh = false): array
     {
         $cacheKey = "last_visited_books_{$count}";
 
         // Get cached data
-        $booksData = null;
-        if (!$forceRefresh) {
-            $booksData = $this->cache->get($cacheKey);
-        }
-
-        $fromCache = ($booksData !== null);
+        $cachedBooks = $forceRefresh ? null : $this->cache->get($cacheKey);
+        $booksData = Cached::rows($cachedBooks);
+        $fromCache = ($cachedBooks !== null);
 
         // If not cached, fetch from database using unified system
-        if ($booksData === null) {
+        if ($cachedBooks === null) {
             $queryBuilder = new BookQueryBuilder();
             $books = $queryBuilder
                 ->lastVisited($count)
@@ -348,6 +366,9 @@ class Book
         return $this->cache->clear();
     }
 
+    /**
+     * @return array{data: list<array<string, mixed>>, from_cache: bool}
+     */
     public function getForgottenBooks(int $count = 1, bool $forceRefresh = false): array
     {
         $cacheKey = "forgotten_books_{$count}";
@@ -356,15 +377,12 @@ class Book
         $forgottenCacheTtl = 3600; // 1 hour
 
         // Get cached data
-        $booksData = null;
-        if (!$forceRefresh) {
-            $booksData = $this->cache->get($cacheKey);
-        }
-
-        $fromCache = ($booksData !== null);
+        $cachedBooks = $forceRefresh ? null : $this->cache->get($cacheKey);
+        $booksData = Cached::rows($cachedBooks);
+        $fromCache = ($cachedBooks !== null);
 
         // If not cached, fetch from database using unified system
-        if ($booksData === null) {
+        if ($cachedBooks === null) {
             $queryBuilder = new BookQueryBuilder();
             // forgotten() now uses the denormalized b.last_visit column and
             // produces all the required fields (last_visited, days_since_visit,
@@ -403,6 +421,9 @@ class Book
         return $this->cache->clear();
     }
 
+    /**
+     * @return array{data: list<array<string, mixed>>, from_cache: bool, date_info: array{requested_date: string, month_day: string, is_today: bool}}
+     */
     public function getTodaysBooks(?int $month = null, ?int $date = null, bool $forceRefresh = false): array
     {
         // Default to today's date if not provided
@@ -422,15 +443,12 @@ class Book
         $todaysCacheTtl = 86400; // 24 hours
 
         // Get cached data
-        $booksData = null;
-        if (!$forceRefresh) {
-            $booksData = $this->cache->get($cacheKey);
-        }
-
-        $fromCache = ($booksData !== null);
+        $cachedBooks = $forceRefresh ? null : $this->cache->get($cacheKey);
+        $booksData = Cached::rows($cachedBooks);
+        $fromCache = ($cachedBooks !== null);
 
         // If not cached, fetch from database using unified system
-        if ($booksData === null) {
+        if ($cachedBooks === null) {
             $queryBuilder = new BookQueryBuilder();
             $books = $queryBuilder
                 ->includeFields(['purchase'])
@@ -464,6 +482,9 @@ class Book
         return $this->cache->delete($cacheKey);
     }
 
+    /**
+     * @return array{data: array<mixed>, from_cache: bool, period_info: array<mixed>}
+     */
     public function getVisitHistory(int $days = 30, bool $forceRefresh = false): array
     {
         $cacheKey = "visit_history_{$days}";
@@ -474,34 +495,39 @@ class Book
         $visitHistoryCacheTtl = 120; // 2 minutes
 
         // Get cached data
-        $historyData = null;
-        if (!$forceRefresh) {
-            $historyData = $this->cache->get($cacheKey);
-        }
-
-        $fromCache = ($historyData !== null);
+        $cachedHistory = $forceRefresh ? null : $this->cache->get($cacheKey);
+        $fromCache = ($cachedHistory !== null);
 
         // If not cached, fetch from database
-        if ($historyData === null) {
+        if (is_array($cachedHistory)) {
+            $dailyCounts = is_array($cachedHistory['daily_counts'] ?? null) ? $cachedHistory['daily_counts'] : [];
+            $periodInfo = is_array($cachedHistory['period_info'] ?? null) ? $cachedHistory['period_info'] : [];
+        } else {
             $historyData = $this->fetchVisitHistoryFromDb($days);
+            $dailyCounts = $historyData['daily_counts'];
+            $periodInfo = $historyData['period_info'];
 
             // Cache the result
             $this->cache->set($cacheKey, $historyData, $visitHistoryCacheTtl);
         }
 
         return [
-            'data' => $historyData['daily_counts'],
+            'data' => $dailyCounts,
             'from_cache' => $fromCache,
-            'period_info' => $historyData['period_info']
+            'period_info' => $periodInfo
         ];
     }
 
+    /**
+     * @return array{daily_counts: list<array{date: string, visit_count: int, day_of_week: string}>, period_info: array{start_date: string, end_date: string, total_days: int, total_visits: int}}
+     */
     private function fetchVisitHistoryFromDb(int $days): array
     {
-        $endDate = date('Y-m-d');
-        $startDate = date('Y-m-d', strtotime("-{$days} days"));
+        $now = new \DateTimeImmutable();
+        $endDate = $now->format('Y-m-d');
+        $startDate = $now->modify("-{$days} days")->format('Y-m-d');
         // Exclusive upper bound so the whole of $endDate is included.
-        $endExclusive = date('Y-m-d', strtotime($endDate . ' +1 day'));
+        $endExclusive = $now->modify('+1 day')->format('Y-m-d');
 
         // Compare the bare column against range bounds: wrapping it in DATE()
         // makes the predicate non-sargable, so MySQL cannot seek and falls back
@@ -519,9 +545,9 @@ class Book
             ORDER BY visit_date ASC
         ";
 
-        $stmt = $this->db->prepare($query);
+        $stmt = Statement::prepare($this->db, $query);
         $stmt->execute([$startDate . ' 00:00:00', $endExclusive . ' 00:00:00']);
-        $results = $stmt->fetchAll();
+        $results = Statement::fetchAll($stmt);
 
         // Create a complete date range with zero counts for missing days
         $dailyCounts = [];
@@ -538,8 +564,9 @@ class Book
         // and cause an "upstream sent too big header" error.
         $visitsByDate = [];
         foreach ($results as $row) {
-            $visitsByDate[$row['visit_date']] = (int)$row['visit_count'];
-            $totalVisits += (int)$row['visit_count'];
+            $visitCount = Row::int($row, 'visit_count');
+            $visitsByDate[Row::string($row, 'visit_date', '') ?? ''] = $visitCount;
+            $totalVisits += $visitCount;
         }
 
         // Fill in all dates in the range
@@ -578,10 +605,13 @@ class Book
         return $this->cache->clear();
     }
 
+    /**
+     * @return array{data: list<array<string, mixed>>, pagination: array{current_page: int, total_pages: int, total_results: int, per_page: int}}
+     */
     public function listBooks(string $type = 'title', string $value = '-', int $page = 1, ?int $perPage = null): array
     {
         if ($perPage === null) {
-            $perPage = (int)($_ENV['LIST_PER_PAGE'] ?? 10);
+            $perPage = Cast::int(Config::get('LIST_PER_PAGE')) ?? 10;
         }
 
         $queryBuilder = new BookQueryBuilder();
@@ -612,11 +642,11 @@ class Book
         $total = $queryBuilder->count();
 
         // Load tags for all books in a single query (avoids an N+1 per row).
-        $tagsByBook = $this->getTagsForBooks(array_map(function ($book) {
-            return (int) $book->id;
+        $tagsByBook = $this->getTagsForBooks(array_map(static function ($book) {
+            return Cast::int($book->id) ?? 0;
         }, $result));
         foreach ($result as $book) {
-            $book->tags = $tagsByBook[(int) $book->id] ?? [];
+            $book->tags = $tagsByBook[Cast::int($book->id) ?? 0] ?? [];
         }
 
         $books = array_map(function ($book) {
@@ -627,7 +657,7 @@ class Book
             'data' => $books,
             'pagination' => [
                 'current_page' => $page,
-                'total_pages' => ceil($total / $perPage),
+                'total_pages' => $perPage > 0 ? (int) ceil($total / $perPage) : 0,
                 'total_results' => $total,
                 'per_page' => $perPage
             ]
@@ -671,6 +701,9 @@ class Book
         return ClientIp::resolve($_SERVER, Config::trustedProxies());
     }
 
+    /**
+     * @return array{country: string|null, city: string|null, region: string|null}
+     */
     private function getIpGeolocation(?string $ipAddress): array
     {
         // Default values
@@ -712,16 +745,16 @@ class Book
                 return $defaultGeo;
             }
 
-            $data = json_decode($response, true);
+            $geo = Cached::record(json_decode($response, true));
 
-            if (!$data || $data['status'] !== 'success') {
+            if (Row::string($geo, 'status') !== 'success') {
                 return $defaultGeo;
             }
 
             return [
-                'country' => $data['country'] ?? null,
-                'city' => $data['city'] ?? null,
-                'region' => $data['regionName'] ?? null
+                'country' => Row::string($geo, 'country'),
+                'city' => Row::string($geo, 'city'),
+                'region' => Row::string($geo, 'regionName')
             ];
         } catch (\Exception $e) {
             // Log error if needed, but don't fail the visit tracking
@@ -730,19 +763,23 @@ class Book
         }
     }
 
+    /**
+     * @param list<string> $tags
+     * @return array{added: list<string>, duplicates: list<string>}
+     */
     public function addBookTags(string $bookid, array $tags): array
     {
         // First, get the book's internal ID
         $query = "SELECT id FROM book_book WHERE bookid = ? AND location NOT IN ('na', '--')";
-        $stmt = $this->db->prepare($query);
+        $stmt = Statement::prepare($this->db, $query);
         $stmt->execute([$bookid]);
-        $book = $stmt->fetch();
+        $book = Statement::fetchRow($stmt);
 
         if (!$book) {
             throw new NotFoundException('Book not found');
         }
 
-        $bookId = $book['id'];
+        $bookId = Row::int($book, 'id');
         $addedTags = [];
         $duplicateTags = [];
 
@@ -754,16 +791,17 @@ class Book
 
             // Check if tag already exists for this book
             $checkQuery = "SELECT COUNT(*) as count FROM book_taglist WHERE bid = ? AND tag = ?";
-            $checkStmt = $this->db->prepare($checkQuery);
+            $checkStmt = Statement::prepare($this->db, $checkQuery);
             $checkStmt->execute([$bookId, $tag]);
-            $exists = $checkStmt->fetch()['count'] > 0;
+            $existing = Statement::fetchRow($checkStmt);
+            $exists = Row::int($existing, 'count') > 0;
 
             if ($exists) {
                 $duplicateTags[] = $tag;
             } else {
                 // Insert new tag
                 $insertQuery = "INSERT INTO book_taglist (bid, tag) VALUES (?, ?)";
-                $insertStmt = $this->db->prepare($insertQuery);
+                $insertStmt = Statement::prepare($this->db, $insertQuery);
                 $insertStmt->execute([$bookId, $tag]);
                 $addedTags[] = $tag;
             }
@@ -775,6 +813,9 @@ class Book
         ];
     }
 
+    /**
+     * @return array{data: array<mixed>, categories: array<mixed>, discovery_info: array<mixed>, primary_factors: array<mixed>, from_cache: bool}|null
+     */
     public function getRelatedBooks(string $bookid, int $count = 5, bool $forceRefresh = false): ?array
     {
         $cacheKey = "related_books_discovery_{$bookid}_{$count}";
@@ -783,34 +824,34 @@ class Book
         $relatedCacheTtl = 3600;
 
         // Get cached data
-        $relatedData = null;
-        if (!$forceRefresh) {
-            $relatedData = $this->cache->get($cacheKey);
+        $cachedRelated = $forceRefresh ? null : $this->cache->get($cacheKey);
+        $fromCache = ($cachedRelated !== null);
+
+        $relatedData = $cachedRelated === null
+            ? $this->computeDiscoveryRelatedBooks($bookid, $count)
+            : Cached::record($cachedRelated);
+
+        if ($relatedData === null) {
+            return null; // Book not found
         }
 
-        $fromCache = ($relatedData !== null);
-
-        // If not cached, compute related books with discovery
-        if ($relatedData === null) {
-            $relatedData = $this->computeDiscoveryRelatedBooks($bookid, $count);
-
-            if ($relatedData === null) {
-                return null; // Book not found
-            }
-
+        if ($cachedRelated === null) {
             // Cache the result
             $this->cache->set($cacheKey, $relatedData, $relatedCacheTtl);
         }
 
         return [
-            'data' => $relatedData['books'],
-            'categories' => $relatedData['categories'],
-            'discovery_info' => $relatedData['discovery_info'],
-            'primary_factors' => $relatedData['primary_factors'],
+            'data' => is_array($relatedData['books'] ?? null) ? $relatedData['books'] : [],
+            'categories' => is_array($relatedData['categories'] ?? null) ? $relatedData['categories'] : [],
+            'discovery_info' => is_array($relatedData['discovery_info'] ?? null) ? $relatedData['discovery_info'] : [],
+            'primary_factors' => is_array($relatedData['primary_factors'] ?? null) ? $relatedData['primary_factors'] : [],
             'from_cache' => $fromCache
         ];
     }
 
+    /**
+     * @return array{books: list<array<string, mixed>>, categories: array<string, int>, discovery_info: array<string, mixed>, primary_factors: array<int, string>}|null
+     */
     private function computeDiscoveryRelatedBooks(string $bookid, int $count): ?array
     {
         // First, get the source book details
@@ -834,9 +875,9 @@ class Book
             LIMIT 800
         ";
 
-        $stmt = $this->db->prepare($query);
+        $stmt = Statement::prepare($this->db, $query);
         $stmt->execute([$bookid]);
-        $candidates = $stmt->fetchAll();
+        $candidates = Statement::fetchAll($stmt);
 
         // Calculate discovery-enhanced scores
         $allScoredBooks = [];
@@ -846,13 +887,13 @@ class Book
             $score = $this->calculateDiscoveryScore($sourceBook, $candidate);
 
             if ($score['total_score'] > 0.15) { // Lower threshold for discovery
-                $candidate['tags'] = $this->getBookTags($candidate['id']);
-                $candidate['cover_uri'] = Config::coverUri((string) $candidate['bookid']);
+                $candidate['tags'] = $this->getBookTags(Row::int($candidate, 'id'));
+                $candidate['cover_uri'] = Config::coverUri(Row::string($candidate, 'bookid', '') ?? '');
 
                 // Convert fields to proper types
-                $candidate['id'] = (int)$candidate['id'];
-                $candidate['translated'] = (bool)$candidate['translated'];
-                $candidate['visit_count'] = (int)$candidate['visit_count'];
+                $candidate['id'] = Row::int($candidate, 'id');
+                $candidate['translated'] = Row::bool($candidate, 'translated');
+                $candidate['visit_count'] = Row::int($candidate, 'visit_count');
 
                 $allScoredBooks[] = [
                     'book' => $candidate,
@@ -876,6 +917,11 @@ class Book
         return $this->applyDiscoveryDistribution($allScoredBooks, $count, $primaryFactors);
     }
 
+    /**
+     * @param array<string, mixed> $sourceBook
+     * @param array<string, mixed> $candidateBook
+     * @return array{similarity_score: float, discovery_score: float, total_score: float, category: string, reasons: list<string>, factors: array<int, string>}
+     */
     private function calculateDiscoveryScore(array $sourceBook, array $candidateBook): array
     {
         // Get base similarity score
@@ -888,33 +934,38 @@ class Book
         $factors = $baseScore['factors'];
 
         // Get tags for discovery analysis
-        $sourceTags = $this->getBookTags($sourceBook['id']);
-        $candidateTags = $this->getBookTags($candidateBook['id']);
+        $sourceAuthor = Row::string($sourceBook, 'author', '') ?? '';
+        $candidateAuthor = Row::string($candidateBook, 'author', '') ?? '';
+        $sourceRegion = Row::string($sourceBook, 'region', '') ?? '';
+        $candidateRegion = Row::string($candidateBook, 'region', '') ?? '';
+
+        $sourceTags = $this->getBookTags(Row::int($sourceBook, 'id'));
+        $candidateTags = $this->getBookTags(Row::int($candidateBook, 'id'));
 
         // Discovery bonuses
 
         // 1. Different author but shared themes (exploration bonus)
         if (
-            $sourceBook['author'] !== $candidateBook['author'] &&
-            $sourceBook['author'] !== '佚名' && $candidateBook['author'] !== '佚名' &&
-            $sourceBook['author'] !== 'anonymous' && $candidateBook['author'] !== 'anonymous'
+            $sourceAuthor !== $candidateAuthor &&
+            $sourceAuthor !== '佚名' && $candidateAuthor !== '佚名' &&
+            $sourceAuthor !== 'anonymous' && $candidateAuthor !== 'anonymous'
         ) {
             $tagOverlap = count(array_intersect($sourceTags, $candidateTags));
             if ($tagOverlap >= 1 && $tagOverlap <= 2) {
                 $discoveryScore += 0.15;
                 $category = '探索作者';
-                $reasons[] = "探索新作者: " . $candidateBook['author'];
+                $reasons[] = "探索新作者: " . $candidateAuthor;
                 $factors[] = 'author_exploration';
             }
         }
 
         // 2. Different region but similar themes (文化桥梁)
-        if ($sourceBook['region'] !== $candidateBook['region']) {
+        if ($sourceRegion !== $candidateRegion) {
             $tagOverlap = count(array_intersect($sourceTags, $candidateTags));
             if ($tagOverlap >= 1) {
                 $discoveryScore += 0.12;
                 $category = '文化桥梁';
-                $reasons[] = "文化桥梁: " . $candidateBook['region'];
+                $reasons[] = "文化桥梁: " . $candidateRegion;
                 $factors[] = 'cultural_exploration';
             }
         }
@@ -930,7 +981,7 @@ class Book
         }
 
         // 4. Quality/popularity bonus (ensure good discoveries)
-        $visitCount = (int)$candidateBook['visit_count'];
+        $visitCount = Row::int($candidateBook, 'visit_count');
         if ($visitCount > 100) { // Well-regarded books
             $discoveryScore += 0.05;
             $factors[] = 'quality_filter';
@@ -956,6 +1007,10 @@ class Book
         ];
     }
 
+    /**
+     * @param list<string> $sourceTags
+     * @return array<int, string>
+     */
     private function findAdjacentGenres(array $sourceTags): array
     {
         // Define genre adjacency map for literary discovery
@@ -981,6 +1036,11 @@ class Book
         return array_unique($adjacentGenres);
     }
 
+    /**
+     * @param array<int, array<string, mixed>> $allScoredBooks
+     * @param array<int, string>              $primaryFactors
+     * @return array{books: list<array<string, mixed>>, categories: array<string, int>, discovery_info: array<string, mixed>, primary_factors: array<int, string>}
+     */
     private function applyDiscoveryDistribution(array $allScoredBooks, int $count, array $primaryFactors): array
     {
         // Sort by total score (discovery-enhanced)
@@ -1001,7 +1061,7 @@ class Book
 
         // Group books by category
         foreach ($allScoredBooks as $book) {
-            $category = $book['category'];
+            $category = Row::string($book, 'category', '') ?? '';
             if (isset($categorizedBooks[$category])) {
                 $categorizedBooks[$category][] = $book;
             }
@@ -1027,7 +1087,7 @@ class Book
 
             foreach ($allScoredBooks as $book) {
                 if ($remaining <= 0) break;
-                if (!in_array($book['book']['id'], $usedIds)) {
+                if (!in_array(Row::int(Row::map($book, 'book'), 'id'), $usedIds)) {
                     $finalBooks[] = $book;
                     $remaining--;
                 }
@@ -1051,6 +1111,9 @@ class Book
         ];
     }
 
+    /**
+     * @return array<string, int>
+     */
     private function calculateDistribution(int $count): array
     {
         // Discovery distribution strategy based on count
@@ -1081,6 +1144,11 @@ class Book
         }
     }
 
+    /**
+     * @param array<string, mixed> $sourceBook
+     * @param array<string, mixed> $candidateBook
+     * @return array{total_score: float, reasons: list<string>, factors: array<int, string>}
+     */
     private function calculateSimilarityScore(array $sourceBook, array $candidateBook): array
     {
         $score = 0;
@@ -1088,8 +1156,8 @@ class Book
         $factors = [];
 
         // Get tags for both books
-        $sourceTags = $this->getBookTags($sourceBook['id']);
-        $candidateTags = $this->getBookTags($candidateBook['id']);
+        $sourceTags = $this->getBookTags(Row::int($sourceBook, 'id'));
+        $candidateTags = $this->getBookTags(Row::int($candidateBook, 'id'));
 
         // 1. Tag-based similarity (40% weight)
         $tagSimilarity = $this->calculateTagSimilarity($sourceTags, $candidateTags);
@@ -1103,37 +1171,46 @@ class Book
             }
         }
 
+        $sourceAuthor = Row::string($sourceBook, 'author', '') ?? '';
+        $candidateAuthor = Row::string($candidateBook, 'author', '') ?? '';
+        $sourceRegion = Row::string($sourceBook, 'region', '') ?? '';
+        $candidateRegion = Row::string($candidateBook, 'region', '') ?? '';
+        $sourceCopyrighter = Row::string($sourceBook, 'copyrighter', '') ?? '';
+        $candidateCopyrighter = Row::string($candidateBook, 'copyrighter', '') ?? '';
+        $sourceCategory = Row::string($sourceBook, 'category', '') ?? '';
+        $candidateCategory = Row::string($candidateBook, 'category', '') ?? '';
+
         // 2. Author relationship (25% weight)
         $authorScore = 0;
         if (
-            $sourceBook['author'] === $candidateBook['author'] &&
-            $sourceBook['author'] !== '佚名' && $sourceBook['author'] !== 'anonymous'
+            $sourceAuthor === $candidateAuthor &&
+            $sourceAuthor !== '佚名' && $sourceAuthor !== 'anonymous'
         ) {
             $authorScore = 1.0;
-            $reasons[] = "同一作者: " . $sourceBook['author'];
+            $reasons[] = "同一作者: " . $sourceAuthor;
             $factors[] = 'author';
-        } elseif ($sourceBook['region'] === $candidateBook['region'] && $sourceBook['region'] !== '中国') {
+        } elseif ($sourceRegion === $candidateRegion && $sourceRegion !== '中国') {
             $authorScore = 0.3;
-            $reasons[] = "同一地区: " . $sourceBook['region'];
+            $reasons[] = "同一地区: " . $sourceRegion;
             $factors[] = 'region';
         }
 
-        if ($sourceBook['copyrighter'] && $sourceBook['copyrighter'] === $candidateBook['copyrighter']) {
+        if ($sourceCopyrighter !== '' && $sourceCopyrighter === $candidateCopyrighter) {
             $authorScore += 0.2;
-            $reasons[] = "同一译者: " . $sourceBook['copyrighter'];
+            $reasons[] = "同一译者: " . $sourceCopyrighter;
             $factors[] = 'translator';
         }
 
         $score += min($authorScore, 1.0) * 0.25;
 
         // 3. Category similarity (20% weight)
-        if ($sourceBook['category'] && $candidateBook['category']) {
-            $categoryScore = $this->calculateCategorySimilarity($sourceBook['category'], $candidateBook['category']);
+        if ($sourceCategory !== '' && $candidateCategory !== '') {
+            $categoryScore = $this->calculateCategorySimilarity($sourceCategory, $candidateCategory);
             if ($categoryScore > 0) {
                 $score += $categoryScore * 0.2;
                 $factors[] = 'category';
                 if ($categoryScore > 0.8) {
-                    $reasons[] = "相同分类: " . trim($sourceBook['category']);
+                    $reasons[] = "相同分类: " . trim($sourceCategory);
                 }
             }
         }
@@ -1144,8 +1221,8 @@ class Book
         // Remove location-based scoring - too personal/physical
 
         // Purchase date proximity (within 1 year)
-        $sourcePurchase = new \DateTime($sourceBook['purchdate']);
-        $candidatePurchase = new \DateTime($candidateBook['purchdate']);
+        $sourcePurchase = new \DateTime(Row::string($sourceBook, 'purchdate', 'now') ?? 'now');
+        $candidatePurchase = new \DateTime(Row::string($candidateBook, 'purchdate', 'now') ?? 'now');
         $daysDiff = abs($sourcePurchase->diff($candidatePurchase)->days);
 
         if ($daysDiff <= 365) {
@@ -1166,6 +1243,10 @@ class Book
         ];
     }
 
+    /**
+     * @param list<string> $tags1
+     * @param list<string> $tags2
+     */
     private function calculateTagSimilarity(array $tags1, array $tags2): float
     {
         if (empty($tags1) || empty($tags2)) {
@@ -1199,20 +1280,20 @@ class Book
         return 0;
     }
 
+    /**
+     * @return array{data: list<array<string, mixed>>, from_cache: bool}
+     */
     public function getMostPopularBooks(int $count = 1, bool $forceRefresh = false): array
     {
         $cacheKey = "most_popular_books_{$count}";
 
         // Get cached data
-        $booksData = null;
-        if (!$forceRefresh) {
-            $booksData = $this->cache->get($cacheKey);
-        }
-
-        $fromCache = ($booksData !== null);
+        $cachedBooks = $forceRefresh ? null : $this->cache->get($cacheKey);
+        $booksData = Cached::rows($cachedBooks);
+        $fromCache = ($cachedBooks !== null);
 
         // If not cached, fetch from database using unified system
-        if ($booksData === null) {
+        if ($cachedBooks === null) {
             $queryBuilder = new BookQueryBuilder();
             $books = $queryBuilder
                 ->includeFields(['purchase', 'visit_stats'])
@@ -1235,20 +1316,20 @@ class Book
         ];
     }
 
+    /**
+     * @return array{data: list<array<string, mixed>>, from_cache: bool}
+     */
     public function getMostUnpopularBooks(int $count = 1, bool $forceRefresh = false): array
     {
         $cacheKey = "most_unpopular_books_{$count}";
 
         // Get cached data
-        $booksData = null;
-        if (!$forceRefresh) {
-            $booksData = $this->cache->get($cacheKey);
-        }
-
-        $fromCache = ($booksData !== null);
+        $cachedBooks = $forceRefresh ? null : $this->cache->get($cacheKey);
+        $booksData = Cached::rows($cachedBooks);
+        $fromCache = ($cachedBooks !== null);
 
         // If not cached, fetch from database using unified system
-        if ($booksData === null) {
+        if ($cachedBooks === null) {
             $queryBuilder = new BookQueryBuilder();
             $books = $queryBuilder
                 ->includeFields(['purchase', 'visit_stats'])

@@ -3,6 +3,8 @@
 namespace App\WordPress;
 
 use App\Config\Config;
+use App\Database\Statement;
+use App\Support\Row;
 use PDO;
 use PDOException;
 
@@ -37,6 +39,9 @@ class SimpleWordPressDB
      * Get posts published on this day in history
      * Similar to the book API's "today's books" functionality
      */
+    /**
+     * @return list<array<string, mixed>>
+     */
     public function getPostsOnThisDay(?int $month = null, ?int $day = null): array
     {
         // Use current date if not specified
@@ -61,21 +66,13 @@ class SimpleWordPressDB
         
         $stmt = $this->pdo->prepare($sql);
         $stmt->execute([$month, $day]);
-        $posts = $stmt->fetchAll();
+        $posts = Statement::fetchAll($stmt);
         
         // Add permalink to each post
         $blogUrl = Config::blogUrl();
         foreach ($posts as &$post) {
             // Generate WordPress permalink: https://blog.rsywx.net/YYYY/MM/DD/post-name/
-            $date = new \DateTime($post['post_date']);
-            $post['permalink'] = sprintf(
-                '%s/%04d/%02d/%02d/%s/',
-                rtrim($blogUrl, '/'),
-                $date->format('Y'),
-                $date->format('m'),
-                $date->format('d'),
-                $post['post_name']
-            );
+            $post['permalink'] = self::buildPermalink($blogUrl, $post);
         }
         
         return $posts;
@@ -84,6 +81,9 @@ class SimpleWordPressDB
     /**
      * Get the latest published posts (newest first).
      * Used by the frontend index page for its "latest posts" block.
+     */
+    /**
+     * @return list<array<string, mixed>>
      */
     public function getLatestPosts(int $count = 3): array
     {
@@ -103,26 +103,40 @@ class SimpleWordPressDB
 
         $stmt = $this->pdo->prepare($sql);
         $stmt->execute([$count]);
-        $posts = $stmt->fetchAll();
+        $posts = Statement::fetchAll($stmt);
 
         $blogUrl = Config::blogUrl();
         foreach ($posts as &$post) {
-            $post['post_excerpt'] = self::buildExcerpt($post['post_excerpt'], $post['post_content']);
+            $post['post_excerpt'] = self::buildExcerpt(
+                Row::string($post, 'post_excerpt'),
+                Row::string($post, 'post_content')
+            );
             unset($post['post_content']); // too long for a list response
 
             // Generate WordPress permalink: https://blog.rsywx.net/YYYY/MM/DD/post-name/
-            $date = new \DateTime($post['post_date']);
-            $post['permalink'] = sprintf(
-                '%s/%04d/%02d/%02d/%s/',
-                rtrim($blogUrl, '/'),
-                $date->format('Y'),
-                $date->format('m'),
-                $date->format('d'),
-                $post['post_name']
-            );
+            $post['permalink'] = self::buildPermalink($blogUrl, $post);
         }
 
         return $posts;
+    }
+
+    /**
+     * Build a WordPress permalink (https://blog/YYYY/MM/DD/post-name/) for a row.
+     *
+     * @param array<string, mixed> $post
+     */
+    private static function buildPermalink(string $blogUrl, array $post): string
+    {
+        $date = new \DateTime(Row::string($post, 'post_date', 'now') ?? 'now');
+
+        return sprintf(
+            '%s/%04d/%02d/%02d/%s/',
+            rtrim($blogUrl, '/'),
+            $date->format('Y'),
+            $date->format('m'),
+            $date->format('d'),
+            Row::string($post, 'post_name', '') ?? ''
+        );
     }
 
     /**
@@ -151,11 +165,14 @@ class SimpleWordPressDB
 
     /**
      * Raw query for custom needs
+     *
+     * @param list<mixed> $params
+     * @return list<array<string, mixed>>
      */
     public function query(string $sql, array $params = []): array
     {
         $stmt = $this->pdo->prepare($sql);
         $stmt->execute($params);
-        return $stmt->fetchAll();
+        return Statement::fetchAll($stmt);
     }
 }
